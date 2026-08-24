@@ -1,0 +1,84 @@
+name: Release
+
+# Tagging a version (git tag v1) builds the five packages and puts them on
+# the Releases page.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      # build.sh is the same script used to build by hand, called rather
+      # than copied. It already checks formatting, runs vet and runs the
+      # tests before compiling anything, so none of that is repeated here.
+      # GITHUB_REF_NAME is the tag, and it is what "tidemark --version"
+      # ends up printing.
+      - name: Build the packages
+        run: |
+          sh build.sh
+          ls -lh dist/*.zip dist/*.tar.gz
+
+      # The release text comes from CHANGELOG.md, from the section whose
+      # heading matches this tag exactly. No section, no notes: better than
+      # the same generic paragraph on every version.
+      - name: Prepare the release notes
+        run: |
+          if [ -f CHANGELOG.md ]; then
+            awk -v wanted="## $GITHUB_REF_NAME" '
+              $0 == wanted { inside = 1; next }
+              /^## / { inside = 0 }
+              inside { print }
+            ' CHANGELOG.md > notes.md
+          fi
+          touch notes.md
+          cat >> notes.md <<'END'
+
+          ## Download
+
+          Take the package for your system, unpack it, and run the binary.
+          There is nothing to install.
+
+          | System | Package |
+          |---|---|
+          | Windows | `tidemark-windows.zip` |
+          | Linux | `tidemark-linux.tar.gz` |
+          | Linux on ARM | `tidemark-linux-arm.tar.gz` |
+          | Mac with Apple silicon | `tidemark-mac-apple.tar.gz` |
+          | Mac with Intel | `tidemark-mac-intel.tar.gz` |
+
+          Run "tidemark mark" before the thing you want to watch, and
+          "tidemark" after it. The difference between the two is what it
+          left behind.
+
+          It watches the places where a change gets something run or gets
+          somebody in, not the whole disk. Your account name and anything
+          shaped like a secret are taken out of the report; the rest of
+          the line is printed as it is, because reading it is the point.
+          END
+          echo "--- notes ---"
+          cat notes.md
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/tidemark-windows.zip
+            dist/tidemark-linux.tar.gz
+            dist/tidemark-linux-arm.tar.gz
+            dist/tidemark-mac-apple.tar.gz
+            dist/tidemark-mac-intel.tar.gz
+          body_path: notes.md

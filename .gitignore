@@ -1,0 +1,13 @@
+tidemark
+tidemark.exe
+tidemark-linux
+tidemark-mac
+tidemark-test
+tidemark-test.exe
+dist/
+
+# The snapshots it writes.
+*.tidemark
+
+*.test
+*.out

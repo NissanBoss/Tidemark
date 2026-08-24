@@ -1,0 +1,106 @@
+name: Test
+
+# All three systems. Each one keeps the interesting places somewhere
+# different, and one of them keeps some of them in a registry.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Formatting
+        shell: bash
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Tests
+        run: go test -v ./...
+
+      # The whole thing, the way somebody would actually use it: a mark, a
+      # change, and a comparison. The home directory is one this makes, so
+      # the runner's own is never touched.
+      - name: Mark, change something, and compare
+        shell: bash
+        run: |
+          go build -o tidemark-check .
+          FAKE="$RUNNER_TEMP/home"
+          mkdir -p "$FAKE/.ssh" "$FAKE/.local/bin"
+          printf 'export EDITOR=vim\n' > "$FAKE/.bashrc"
+          printf 'ssh-ed25519 AAAAC3Nz me@laptop\n' > "$FAKE/.ssh/authorized_keys"
+
+          export HOME="$FAKE" USERPROFILE="$FAKE"
+          ./tidemark-check mark -f "$RUNNER_TEMP/before.tidemark"
+
+          # What an installer does.
+          printf '\nexport PATH="$HOME/.thing/bin:$PATH"\n' >> "$FAKE/.bashrc"
+          printf 'export THING_TOKEN=ghp_aB3xY9zQ1mN7pR4tV6wK8jL2cD5fG0hS\n' >> "$FAKE/.bashrc"
+          printf 'ssh-rsa AAAAB3Nz someone@elsewhere\n' >> "$FAKE/.ssh/authorized_keys"
+
+          set +e
+          ./tidemark-check -f "$RUNNER_TEMP/before.tidemark" > out.txt 2>&1
+          code=$?
+          set -e
+          cat out.txt
+
+          if [ "$code" -ne 1 ]; then
+            echo "Expected exit 1 after a shell profile and authorized_keys changed, got $code"
+            exit 1
+          fi
+          grep -q "open a terminal" out.txt || { echo "missed the shell profile"; exit 1; }
+          grep -q "log in to this machine as you" out.txt || { echo "missed authorized_keys"; exit 1; }
+
+          # The line is quoted, because reading it is the whole point.
+          grep -qF 'export PATH="$HOME/.thing/bin:$PATH"' out.txt || {
+            echo "the line was not readable in the report"; exit 1; }
+
+          # And the token in the next line is not.
+          if grep -qF 'ghp_aB3xY9zQ1mN7pR4tV6wK8jL2cD5fG0hS' out.txt; then
+            echo "The token reached the report."
+            exit 1
+          fi
+          grep -q "THING_TOKEN" out.txt || {
+            echo "the name of the secret was taken out along with the secret"; exit 1; }
+          echo "It read the line and left the token out of it."
+
+      # Two marks with nothing in between must find nothing, or every
+      # report would be full of noise nobody caused.
+      - name: Two marks with nothing in between
+        shell: bash
+        run: |
+          export HOME="$RUNNER_TEMP/home" USERPROFILE="$RUNNER_TEMP/home"
+          ./tidemark-check mark -f "$RUNNER_TEMP/quiet.tidemark"
+          set +e
+          ./tidemark-check -f "$RUNNER_TEMP/quiet.tidemark" > quiet.txt 2>&1
+          code=$?
+          set -e
+          cat quiet.txt
+          if [ "$code" -eq 1 ]; then
+            echo "It found a change where nothing happened."
+            exit 1
+          fi
+          grep -q "Nothing changed" quiet.txt || { echo "it did not say so plainly"; exit 1; }
+
+      - name: The other systems still compile
+        shell: bash
+        run: |
+          for target in windows linux darwin; do
+            GOOS=$target go vet ./...
+            GOOS=$target go build -o /dev/null .
+          done
